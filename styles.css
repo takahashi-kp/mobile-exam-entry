@@ -36,6 +36,47 @@ body.smartphone-device {
   }
 }
 
+.cloud-refresh-indicator {
+  position: fixed;
+  inset: calc(env(safe-area-inset-top, 0px) + var(--pull-offset, 0px)) auto auto 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--accent-strong);
+  font-size: 26px;
+  pointer-events: none;
+}
+
+.cloud-refresh-indicator[hidden],
+.cloud-refresh-indicator .refresh-reload,
+.cloud-refresh-indicator[data-state="loading"] .refresh-arrow {
+  display: none;
+}
+
+.cloud-refresh-indicator[data-state="ready"] {
+  background: var(--accent-strong);
+  color: white;
+}
+
+.cloud-refresh-indicator[data-state="loading"] .refresh-reload {
+  display: block;
+  animation: cloud-refresh-spin 850ms linear infinite;
+}
+
+@keyframes cloud-refresh-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-refresh-indicator[data-state="loading"] .refresh-reload { animation: none; }
+}
+
 body.smartphone-device .top-stack {
   position: static;
 }

@@ -406,21 +406,64 @@ let boothCardPayload;
 let boothIdentityBlocked = false;
 
 let refreshTouch = null;
+let refreshRunning = false;
+const refreshIndicator = document.querySelector("#cloudRefreshIndicator");
+function showCloudRefresh(state, distance = 0) {
+  refreshIndicator.dataset.state = state;
+  refreshIndicator.hidden = !state;
+  refreshIndicator.style.setProperty("--pull-offset", `${Math.min(distance / 2, 40)}px`);
+}
 document.addEventListener("touchstart", (event) => {
   const scrolled = (event.composedPath()).some((node) => node.scrollTop > 0);
-  refreshTouch = event.touches.length === 1 && !scrolled && window.scrollY <= 0
+  refreshTouch = !refreshRunning && event.touches.length === 1 && !scrolled && window.scrollY <= 0
     && (window.visualViewport?.scale ?? 1) === 1
-    && !event.target.closest?.("input, textarea, select, button, a")
     ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : null;
 }, { passive: true });
-document.addEventListener("touchcancel", () => { refreshTouch = null; });
+document.addEventListener("touchmove", (event) => {
+  if (!refreshTouch) return;
+  const touch = event.touches[0];
+  const dy = touch.clientY - refreshTouch.y;
+  const dx = Math.abs(touch.clientX - refreshTouch.x);
+  if (event.touches.length !== 1 || dy < -8 || dx > Math.max(16, dy)) {
+    refreshTouch = null;
+    showCloudRefresh("");
+    return;
+  }
+  if (dy < 8) { showCloudRefresh(""); return; }
+  if (event.cancelable) event.preventDefault();
+  showCloudRefresh(dy >= 72 ? "ready" : "pull", dy);
+}, { passive: false });
+document.addEventListener("touchcancel", () => {
+  refreshTouch = null;
+  if (!refreshRunning) showCloudRefresh("");
+});
+document.addEventListener("touchstart", (event) => {
+  if (event.touches.length > 1 && !refreshRunning) showCloudRefresh("");
+}, { passive: true });
 document.addEventListener("touchend", async (event) => {
   const start = refreshTouch;
   refreshTouch = null;
   const end = event.changedTouches[0];
-  if (!start || !end || event.touches.length || end.clientY - start.y < 90 ||
-      Math.abs(end.clientX - start.x) > 45 || (window.visualViewport?.scale ?? 1) !== 1) return;
+  if (refreshRunning) return;
+  if (!start || !end || event.touches.length || end.clientY - start.y < 72 ||
+      Math.abs(end.clientX - start.x) > end.clientY - start.y || (window.visualViewport?.scale ?? 1) !== 1) {
+    showCloudRefresh("");
+    return;
+  }
   if (event.cancelable) event.preventDefault();
+  refreshRunning = true;
+  showCloudRefresh("loading", 72);
+  try {
+    await refreshVisibleCloudData();
+  } catch {
+    toast("画面を更新できませんでした。", true);
+  } finally {
+    refreshRunning = false;
+    showCloudRefresh("");
+  }
+}, { passive: false });
+
+async function refreshVisibleCloudData() {
   const view = document.body.dataset.view;
   const group = activeGroup?.id;
   const code = String(form.elements.namedItem("個人番号")?.value || "").trim();
@@ -437,7 +480,7 @@ document.addEventListener("touchend", async (event) => {
     hydrateMobileExamFields();
     await updateMobileExamStatus();
   }
-}, { passive: false });
+}
 
 function requireBoothIdentity() {
   if (!boothIdentityBlocked && !felicaBusy) return true;
