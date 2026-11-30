@@ -1,8 +1,8 @@
-const CACHE = "mobile-exam-entry-v132";
+const CACHE = "mobile-exam-entry-v133";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=20261130-06",
+  "./styles.css?v=20261130-07",
   "./app.js?v=20261130-05",
   "./felica-payload.mjs?v=20261130-01",
   "./guidance.js?v=20260713-01",
