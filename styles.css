@@ -564,6 +564,15 @@ body.native-android-app[data-view="entry"][data-entry-group="診察"] .entry-com
   gap: 1px;
 }
 
+.mobile-patient-line #mobileIdentityKana,
+body.smartphone-device .mobile-patient-line #entryCompactIdentityKana {
+  font-size: 1.25rem;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .mobile-patient-line small {
   color: #51635f;
   font-size: 11px;
