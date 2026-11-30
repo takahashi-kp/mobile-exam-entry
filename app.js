@@ -2270,7 +2270,7 @@ function hydrateMobilePatientLine() {
     mobileIdentityKana: form.elements.namedItem("カナ氏名")?.value || "",
     mobileIdentityName: form.elements.namedItem("氏名")?.value || "",
     mobileIdentitySex: form.elements.namedItem("性別名称")?.value || "",
-    mobileIdentityBirth: form.elements.namedItem("生年月日")?.value || ""
+    mobileIdentityBirth: formatMobileIdentityBirth(form.elements.namedItem("生年月日")?.value)
   };
   Object.entries(values).forEach(([id, value]) => {
     const element = document.querySelector(`#${id}`);
@@ -2290,7 +2290,7 @@ function hydrateEntryCompactPatientLine() {
     entryCompactIdentityKana: form.elements.namedItem("カナ氏名")?.value || "",
     entryCompactIdentityName: form.elements.namedItem("氏名")?.value || "",
     entryCompactIdentitySex: form.elements.namedItem("性別名称")?.value || "",
-    entryCompactIdentityBirth: form.elements.namedItem("生年月日")?.value || ""
+    entryCompactIdentityBirth: formatMobileIdentityBirth(form.elements.namedItem("生年月日")?.value)
   };
   Object.entries(values).forEach(([id, value]) => {
     const element = document.querySelector(`#${id}`);
@@ -2353,6 +2353,14 @@ function setEntryFormFieldValue(fieldName, value) {
       field.value = value;
     }
   });
+}
+
+function formatMobileIdentityBirth(value) {
+  const date = String(value || "").trim();
+  const match = /^(\d{4})(?:[-/](\d{1,2})[-/](\d{1,2})|(\d{2})(\d{2}))$/.exec(date);
+  if (!match) return date;
+  const [, year, month, day, compactMonth, compactDay] = match;
+  return `${year}/${(month || compactMonth).padStart(2, "0")}/${(day || compactDay).padStart(2, "0")}生`;
 }
 
 function renderMobileCompactPanel(groupKey) {
