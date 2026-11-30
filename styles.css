@@ -30,6 +30,12 @@ body.smartphone-device {
   -webkit-overflow-scrolling: touch;
 }
 
+@media (pointer: coarse) {
+  html, body {
+    overscroll-behavior-y: contain;
+  }
+}
+
 body.smartphone-device .top-stack {
   position: static;
 }

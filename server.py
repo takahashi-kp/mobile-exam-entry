@@ -648,12 +648,16 @@ def merge_payload(existing, incoming):
 
 @app.route("/healthz")
 def healthz():
-    return json_response({
+    response = json_response({
         "ok": True,
+        "commit": os.environ.get("RENDER_GIT_COMMIT", ""),
+        "webVersion": "20261130-03",
         "databaseConfigured": bool(DATABASE_URL),
         "visionConfigured": bool(VISION_API_KEY),
         "syncSchema": 2,
     })
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/api/vision/measurement", methods=["POST"])

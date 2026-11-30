@@ -1,9 +1,9 @@
-const CACHE = "mobile-exam-entry-v128";
+const CACHE = "mobile-exam-entry-v129";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=20261116-01",
-  "./app.js?v=20261130-02",
+  "./styles.css?v=20261130-03",
+  "./app.js?v=20261130-03",
   "./felica-payload.mjs?v=20261130-01",
   "./guidance.js?v=20260713-01",
   "./manifest.webmanifest"
@@ -21,6 +21,7 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  if (new URL(event.request.url).pathname === "/healthz") return;
   event.respondWith(
     fetch(event.request).catch(() => caches.match(event.request).then((cached) => cached || caches.match("./index.html")))
   );

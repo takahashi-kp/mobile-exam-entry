@@ -405,6 +405,40 @@ let boothCardPresent = false;
 let boothCardPayload;
 let boothIdentityBlocked = false;
 
+let refreshTouch = null;
+document.addEventListener("touchstart", (event) => {
+  const scrolled = (event.composedPath()).some((node) => node.scrollTop > 0);
+  refreshTouch = event.touches.length === 1 && !scrolled && window.scrollY <= 0
+    && (window.visualViewport?.scale ?? 1) === 1
+    && !event.target.closest?.("input, textarea, select, button, a")
+    ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : null;
+}, { passive: true });
+document.addEventListener("touchcancel", () => { refreshTouch = null; });
+document.addEventListener("touchend", async (event) => {
+  const start = refreshTouch;
+  refreshTouch = null;
+  const end = event.changedTouches[0];
+  if (!start || !end || event.touches.length || end.clientY - start.y < 90 ||
+      Math.abs(end.clientX - start.x) > 45 || (window.visualViewport?.scale ?? 1) !== 1) return;
+  if (event.cancelable) event.preventDefault();
+  const view = document.body.dataset.view;
+  const group = activeGroup?.id;
+  const code = String(form.elements.namedItem("個人番号")?.value || "").trim();
+  const entryGroup = activeEntryGroup;
+  const mobileGroup = activeMobileGroup;
+  if (!await pullCloud()) return;
+  if (!code || !["mobile", "entry"].includes(view) || view !== document.body.dataset.view ||
+      entryGroup !== activeEntryGroup || mobileGroup !== activeMobileGroup ||
+      group !== activeGroup?.id || code !== String(form.elements.namedItem("個人番号")?.value || "").trim() ||
+      isDirty || entryGroupDirty || mobileDirtyGroups.size) return;
+  await loadEntryForPersonalNumber(code);
+  if (view === "mobile") {
+    hydrateMobilePatientLine();
+    hydrateMobileExamFields();
+    await updateMobileExamStatus();
+  }
+}, { passive: false });
+
 function requireBoothIdentity() {
   if (!boothIdentityBlocked && !felicaBusy) return true;
   toast("受診者を確認できません。カードまたは受診票のバーコードを読み直してください。", true);
@@ -2087,7 +2121,7 @@ async function switchView(view) {
   }
   if (currentView === "reception" && view !== "reception") receptionWaitToken += 1;
   if (currentView === "entry" && view !== "entry" && entryGroupDirty && isVerifiableEntryGroup(activeEntryGroup)) {
-    const shouldRegister = window.confirm("この検査には未登録の変更があります。\n登録（仮保存）して画面を移動しますか？");
+    const shouldRegister = window.confirm("この検査には未登録の変更があります。\n登録して画面を移動しますか？");
     if (shouldRegister) {
       if (!(await registerActiveEntryGroup({ silent: true }))) return false;
     } else {
@@ -2418,7 +2452,7 @@ function showEntryMenu() {
 
 async function returnToEntryMenu(options = {}) {
   if (entryGroupDirty && isVerifiableEntryGroup(activeEntryGroup)) {
-    const shouldRegister = window.confirm("この検査には未登録の変更があります。\n登録（仮保存）して検査選択へ戻りますか？");
+    const shouldRegister = window.confirm("この検査には未登録の変更があります。\n登録して検査選択へ戻りますか？");
     if (shouldRegister) {
       if (!(await registerActiveEntryGroup({ silent: true }))) {
         if (options.fromHistory) pushExamHistory(`entry:${activeEntryGroup}`);
@@ -2555,29 +2589,28 @@ async function updateEntryVerificationUi() {
   const item = await getCurrentGroupValue(activeEntryGroup);
   const state = entryGroupDirty ? "dirty" : groupVerificationState(item);
   const isBlood = activeEntryGroup === "採血";
-  const isDiagnosis = activeEntryGroup === "診察";
   const bloodReady = isBlood && String(form.elements.namedItem("採血確認")?.value || item?.values?.["採血確認"] || "").trim() === "済";
   panel.className = `entry-verification-actions state-${state}`;
   badge.className = `verification-badge ${state}`;
   const cardNeedsWrite = activeBoothCanWriteFelica() && !item?.felicaWrittenAt;
-  confirmButton.hidden = isDiagnosis || isBlood
-    ? !(state === "confirmed" && cardNeedsWrite)
-    : !(state === "draft" || (state === "confirmed" && cardNeedsWrite));
-  confirmButton.textContent = "確認";
-  registerButton.hidden = isBlood || state === "draft" || state === "confirmed";
+  confirmButton.hidden = isBlood
+    ? !(state === "draft" || (state === "confirmed" && cardNeedsWrite))
+    : !(state === "confirmed" && cardNeedsWrite);
+  confirmButton.textContent = isBlood ? "確認" : "カードに再反映";
+  registerButton.hidden = isBlood || state === "confirmed";
+  registerButton.textContent = "登録";
   if (state === "dirty") {
     badge.textContent = "未登録変更あり";
     title.textContent = "入力内容はまだ保存されていません";
-    detail.textContent = isDiagnosis ? "診察内容を入力し、「登録（確定）」を押してください。" : "検査スタッフが内容を確認し、「登録（仮保存）」を押してください。";
-    registerButton.textContent = isDiagnosis ? "登録（確定）" : "登録（仮保存）";
+    detail.textContent = "入力内容を確認し、「登録」を押してください。";
   } else if (state === "draft") {
     badge.textContent = "仮保存・未確定";
     title.textContent = "検査スタッフによる登録済みです";
     detail.textContent = isBlood && !bloodReady
       ? "採血管バーコードを読み取って、個人番号と一致することを確認してください。"
-      : `${formatVerificationDate(item?.registeredAt || item?.updatedAt)}　検査結果に間違いがなければ確認を押してください。`;
+      : "検査結果に間違いがなければ「登録」を押してください。";
   } else if (state === "confirmed") {
-    badge.textContent = isDiagnosis ? "登録済み・確定" : isBlood ? "採血確認済み・確定" : "利用者確認済み・確定";
+    badge.textContent = isBlood ? "採血確認済み・確定" : "登録済み・確定";
     title.textContent = "この検査結果は最終確定されています";
     const cardStatus = item?.felicaWrittenAt
       ? ` FeliCa反映: ${formatVerificationDate(item.felicaWrittenAt)}（カード末尾 ${item.felicaIdmSuffix}）`
@@ -2588,8 +2621,7 @@ async function updateEntryVerificationUi() {
     title.textContent = "この検査結果は未登録です";
     detail.textContent = isBlood
       ? "採血管のバーコードを読み取ってください。一致したら仮保存します。"
-      : isDiagnosis ? "診察内容を入力して「登録（確定）」を押してください。" : "検査結果を入力して「登録（仮保存）」を押してください。";
-    registerButton.textContent = isDiagnosis ? "登録（確定）" : "登録（仮保存）";
+      : "検査結果を入力して「登録」を押してください。";
   }
 }
 
@@ -2608,23 +2640,22 @@ async function registerActiveEntryGroup(options = {}) {
     toast("この検査の入力値がありません。結果を入力してから登録してください。", true);
     return false;
   }
-  const verificationStatus = activeEntryGroup === "診察" ? "confirmed" : "draft";
+  const groupKey = activeEntryGroup;
   const saved = await saveRecordData(data, {
     silent: true,
-    groupTarget: activeEntryGroup,
-    verificationStatus
+    groupTarget: groupKey,
+    verificationStatus: "confirmed"
   });
   if (!saved) return false;
   entryGroupDirty = false;
   await updateEntryVerificationUi();
   await updateEntryMenuStatuses();
-  if (activeEntryGroup === "診察" && !options.silent && activeBoothCanWriteFelica()) {
-    const cardResult = await writeConfirmedExamSnapshotToFelica(activeEntryGroup);
-    showFelicaSaveResult(cardResult, "診察を確定しました。");
-  } else if (activeEntryGroup === "診察") {
-    if (!options.silent) toast("診察を確定しました。");
+  if (!options.silent && activeEntryGroup === groupKey && activeBoothCanWriteFelica()) {
+    const cardResult = await writeConfirmedExamSnapshotToFelica(groupKey);
+    showFelicaSaveResult(cardResult, `${groupKey}を登録しました。`);
+    await updateEntryVerificationUi();
   } else if (!options.silent) {
-    toast(`${activeEntryGroup}を仮保存しました。利用者確認はまだ完了していません。`);
+    toast(`${groupKey}を登録しました。`);
   }
   return true;
 }
@@ -2645,7 +2676,7 @@ async function confirmActiveEntryGroup() {
     return;
   }
   if (!item || currentState !== "draft") {
-    toast("先に「登録（仮保存）」を行ってください。", true);
+    toast("先に検査結果を登録してください。", true);
     return;
   }
   const data = currentData;
@@ -4742,6 +4773,7 @@ async function pullCloud(options = {}) {
     await refreshRows();
     await refreshReceptionRows();
     if (!silent) toast(`${imported}件を読み込みました`);
+    return true;
   } catch (error) {
     if (!silent) toast(`クラウド読込に失敗しました: ${error.message}`, true);
   } finally {
