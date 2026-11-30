@@ -3627,7 +3627,20 @@ async function getGroupValuesForRecord(record) {
 
 async function assembleRecordData(record) {
   const groupValues = await getGroupValuesForRecord(record);
-  return groupValues.reduce((data, group) => ({ ...data, ...group.values }), { ...(record.data || {}) });
+  const data = groupValues.reduce((data, group) => ({ ...data, ...group.values }), { ...(record.data || {}) });
+  const code = String(record.patientCode || data["個人番号"] || "").trim();
+  const identityFields = ["氏名", "カナ氏名", "性別名称", "生年月日"];
+  if (!code || (data["個人番号"] && String(data["個人番号"]).trim() !== code)) return data;
+  data["個人番号"] = code;
+  if (record.scheduleGroupId && identityFields.some((field) => !String(data[field] ?? "").trim())) {
+    const patient = await getOne(SCHEDULE_PATIENTS, `${record.scheduleGroupId}::${code}`);
+    if (patient) {
+      for (const field of identityFields) {
+        if (!String(data[field] ?? "").trim()) data[field] = patient[field] || "";
+      }
+    }
+  }
+  return data;
 }
 
 function formToRecord() {
