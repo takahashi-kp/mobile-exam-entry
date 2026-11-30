@@ -4523,15 +4523,7 @@ function formatFasting(data) {
 
 async function startRecordForPatient(code, targetGroup = "") {
   if (!(await confirmSaveBeforeLeaving())) return;
-  editingId = null;
-  clearEntryRecordForm();
-  setProgrammaticFormChange(() => {
-    form.elements.namedItem("個人番号").value = code || "";
-  });
-  isDirty = false;
-  entryGroupDirty = false;
-  personalValueBeforeEdit = code || "";
-  await updatePatientSummary();
+  await loadEntryForPersonalNumber(code);
   await switchView("entry");
   if (targetGroup) await openEntryGroup(targetGroup);
 }

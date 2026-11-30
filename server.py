@@ -651,7 +651,7 @@ def healthz():
     response = json_response({
         "ok": True,
         "commit": os.environ.get("RENDER_GIT_COMMIT", ""),
-        "webVersion": "20261130-10",
+        "webVersion": "20261130-11",
         "databaseConfigured": bool(DATABASE_URL),
         "visionConfigured": bool(VISION_API_KEY),
         "syncSchema": 2,
