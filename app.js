@@ -4010,17 +4010,21 @@ function plannedToData(patient) {
   };
 }
 
+let recordRefreshGeneration = 0;
+
 async function refreshRows() {
+  const generation = ++recordRefreshGeneration;
   const term = searchRecords?.value?.trim().toLowerCase() || "";
   const rows = (await getActiveRows()).filter(({ data }) => {
     const text = JSON.stringify(data).toLowerCase();
     return !term || text.includes(term);
   });
-  recordRows.innerHTML = "";
+  const fragment = document.createDocumentFragment();
   for (const row of rows) {
     const groupValues = row.record ? await getGroupValuesForRecord(row.record) : [];
     const groupValuesByKey = new Map(groupValues.map((item) => [item.groupKey, item]));
     const tr = document.createElement("tr");
+    tr.dataset.rowKey = row.data["個人番号"] || row.record?.id || "";
     const progressCells = PROGRESS_GROUPS.map((group) => {
       const done = group.fields.some((field) => String(row.data?.[field] || "").trim());
       const verification = done ? groupVerificationState(groupValuesByKey.get(group.target)) : "empty";
@@ -4036,7 +4040,30 @@ async function refreshRows() {
       <td><span class="badge ${row.record?.syncState || "pending"}">${row.record ? syncLabel(row.record) : "未入力"}</span></td>
       <td>${row.record ? formatDate(row.record.updatedAt) : ""}</td>
     `;
-    recordRows.appendChild(tr);
+    fragment.appendChild(tr);
+  }
+  if (generation !== recordRefreshGeneration) return;
+  const visible = document.body.dataset.view === "records";
+  const scrollPositions = [];
+  let anchor;
+  if (visible) {
+    for (let node = recordRows.parentElement; node; node = node.parentElement) {
+      if (node.scrollTop || node.scrollLeft || node === document.scrollingElement) {
+        scrollPositions.push({ node, top: node.scrollTop, left: node.scrollLeft });
+      }
+    }
+    const scroller = scrollPositions.find(({ top }) => top > 0)?.node;
+    if (scroller) {
+      const edge = scroller === document.scrollingElement ? 0 : Math.max(0, scroller.getBoundingClientRect().top);
+      const row = Array.from(recordRows.rows).find((item) => item.getBoundingClientRect().bottom > edge);
+      if (row?.dataset.rowKey) anchor = { key: row.dataset.rowKey, top: row.getBoundingClientRect().top, scroller };
+    }
+  }
+  recordRows.replaceChildren(fragment);
+  for (const { node, top, left } of scrollPositions) node.scrollTo({ top, left, behavior: "instant" });
+  if (anchor) {
+    const row = Array.from(recordRows.rows).find((item) => item.dataset.rowKey === anchor.key);
+    if (row) anchor.scroller.scrollBy({ top: row.getBoundingClientRect().top - anchor.top, behavior: "instant" });
   }
   recordRows.querySelectorAll("[data-open-record]").forEach((button) => {
     button.addEventListener("click", () => {
