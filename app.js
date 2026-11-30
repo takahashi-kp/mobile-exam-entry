@@ -406,7 +406,7 @@ let boothCardPayload;
 let boothIdentityBlocked = false;
 
 function requireBoothIdentity() {
-  if (!boothIdentityBlocked && !felicaBusy && !felicaPollBusy) return true;
+  if (!boothIdentityBlocked && !felicaBusy) return true;
   toast("受診者を確認できません。カードまたは受診票のバーコードを読み直してください。", true);
   return false;
 }
@@ -1403,11 +1403,15 @@ function activeBoothCanWriteFelica() {
 
 async function pollFelicaForActiveBooth() {
   if (document.body.dataset.view !== "entry" || !activeEntryGroup || felicaBusy || felicaPollBusy || document.hidden) return;
+  const group = activeGroup;
+  const entryGroup = activeEntryGroup;
   felicaPollBusy = true;
   try {
     await felicaRequest("/health");
     felicaHelperReady = true;
     const card = await felicaRequest("/card/read", {});
+    if (document.body.dataset.view !== "entry" || activeGroup !== group ||
+        activeEntryGroup !== entryGroup || felicaBusy) return;
     const isNewPlacement = !boothCardPresent || boothCardIdm !== card.idm || boothCardPayload !== card.cardData?.payloadHex;
     boothCardPresent = true;
     boothCardIdm = card.idm;
