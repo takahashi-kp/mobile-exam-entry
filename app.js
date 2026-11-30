@@ -424,7 +424,8 @@ document.addEventListener("touchmove", (event) => {
   const touch = event.touches[0];
   const dy = touch.clientY - refreshTouch.y;
   const dx = Math.abs(touch.clientX - refreshTouch.x);
-  if (event.touches.length !== 1 || dy < -8 || dx > Math.max(16, dy)) {
+  if (event.touches.length !== 1 || dy < -8 || dx > Math.max(16, dy) ||
+      window.scrollY > 0 || event.composedPath().some((node) => node.scrollTop > 0)) {
     refreshTouch = null;
     showCloudRefresh("");
     return;
@@ -912,15 +913,6 @@ function bindUi() {
   searchRecords.addEventListener("input", refreshRows);
   document.querySelector("#fastingHours").addEventListener("change", normalizeFastingHours);
   document.querySelectorAll('input[list="visionOptions"]').forEach((input) => {
-    let previousValue = "";
-    let valueWasEdited = false;
-
-    input.addEventListener("pointerdown", () => {
-      if (document.activeElement === input || !input.value) return;
-      previousValue = input.value;
-      valueWasEdited = false;
-      input.value = "";
-    });
     input.addEventListener("focus", () => {
       input.select();
       try {
@@ -928,17 +920,6 @@ function bindUi() {
       } catch {
         // Some browsers open the datalist themselves and reject showPicker().
       }
-    });
-    input.addEventListener("input", () => {
-      valueWasEdited = true;
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Backspace" || event.key === "Delete") valueWasEdited = true;
-    });
-    input.addEventListener("blur", () => {
-      if (!valueWasEdited && !input.value && previousValue) input.value = previousValue;
-      previousValue = "";
-      valueWasEdited = false;
     });
   });
   const personalInput = form.elements.namedItem("個人番号");

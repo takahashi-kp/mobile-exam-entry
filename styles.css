@@ -82,11 +82,19 @@ body.smartphone-device .top-stack {
 }
 
 @media (orientation: landscape) and (max-height: 600px) {
-  html,
-  body {
+  html {
     min-height: 100%;
     overflow-x: hidden;
     overflow-y: auto;
+  }
+
+  body.smartphone-device {
+    overflow: visible;
+  }
+
+  body[data-view="mobile"] .mobile-exam-tabs,
+  body.native-android-app[data-view="entry"][data-entry-mode] .entry-special-sticky-head {
+    position: static;
   }
 
   .top-stack {
