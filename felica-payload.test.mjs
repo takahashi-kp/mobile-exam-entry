@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mergeFelicaExamGroup } from "./felica-payload.mjs";
 import { bytesToHex, decodeFelicaExamPayload, encodeFelicaExamPayload, eventHashFor, extractFelicaExamPayload, inspectFelicaExamPayload, patientHashFor } from "./felica-payload.mjs";
 
 test("confirmed exam groups fit into one FeliCa payload", () => {
@@ -43,6 +44,21 @@ test("legacy version 1 cards remain readable", () => {
   assert.equal(decoded.version, 1);
   assert.equal(decoded.eventHash, null);
   assert.equal(decoded.scheduledDate, "");
+});
+
+test("a booth updates only its own group and rejects other identities or dates", () => {
+  const context = { groupId: "visit-1", patientCode: "001", scheduledDate: "2026-11-30" };
+  const item = (groupKey, values) => ({ groupKey, values, verificationStatus: "confirmed" });
+  const original = encodeFelicaExamPayload({
+    ...context, groupValues: [item("身体", { "身長": "170.1" }), item("脈", { "脈拍": "61" })]
+  });
+  const update = { ...context, groupValues: [item("脈", { "脈拍": "72" })] };
+  const merged = decodeFelicaExamPayload(mergeFelicaExamGroup(original, "脈", update));
+  assert.equal(merged.groupValues.find(({ groupKey }) => groupKey === "身体").values["身長"], "170.1");
+  assert.equal(merged.groupValues.find(({ groupKey }) => groupKey === "脈").values["脈拍"], "72");
+  for (const mismatch of [{ scheduledDate: "2026-12-01" }, { scheduledDate: "" }, { groupId: "visit-2" }, { patientCode: "002" }]) {
+    assert.throws(() => mergeFelicaExamGroup(original, "脈", { ...update, ...mismatch }));
+  }
 });
 
 test("draft groups are not written to the card", () => {

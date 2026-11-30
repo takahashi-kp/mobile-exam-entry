@@ -49,6 +49,31 @@ export function bytesToHex(bytes) {
   return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
+export function mergeFelicaExamGroup(existing, groupKey, options) {
+  const index = GROUPS.findIndex(([key]) => key === groupKey);
+  if (index < 0) throw new Error("カードに保存できない検査項目です。");
+  const old = inspectFelicaExamPayload(existing);
+  const next = encodeFelicaExamPayload({
+    ...options,
+    groupValues: options.groupValues.filter((item) => item.groupKey === groupKey)
+  });
+  const current = inspectFelicaExamPayload(next);
+  if (old.version !== 2 || old.patientHash !== current.patientHash ||
+      old.eventHash !== current.eventHash || !current.scheduledDate ||
+      old.scheduledDate !== current.scheduledDate || current.groups.length !== 1) {
+    throw new Error("カードの受診者・健診情報または確定項目が一致しません。");
+  }
+  const header = Array.from(next.slice(0, 21));
+  const bitmap = old.confirmedBitmap | current.confirmedBitmap;
+  header[13] = bitmap & 255;
+  header[14] = bitmap >>> 8;
+  const target = current.groups[0];
+  const groups = [...old.groups.filter(({ id }) => id !== target.id), target];
+  const merged = Uint8Array.from([...header, ...groups.flatMap(({ id, bytes }) => [id, bytes.length, ...bytes])]);
+  if (merged.length > MAX_PAYLOAD_BYTES) throw new Error("カード容量を超えるため更新できません。");
+  return merged;
+}
+
 export function patientHashFor(groupId, patientCode) {
   return fnv1a(`${groupId || ""}::${patientCode || ""}`);
 }

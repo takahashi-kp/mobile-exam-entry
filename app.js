@@ -1,5 +1,5 @@
 import { ageOnDate, evaluateGuidanceAge, formatJapaneseDate } from "./guidance.js?v=20260713-01";
-import { bytesToHex, decodeFelicaExamPayload, encodeFelicaExamPayload, eventHashFor, extractFelicaExamPayload, patientHashFor } from "./felica-payload.mjs?v=20261117-01";
+import { bytesToHex, decodeFelicaExamPayload, encodeFelicaExamPayload, eventHashFor, extractFelicaExamPayload, mergeFelicaExamGroup, patientHashFor } from "./felica-payload.mjs?v=20261130-01";
 
 const DB_NAME = "mobile-exam-entry";
 const DEFAULT_CLOUD_URL = "https://mobile-exam-entry-b6w9-z574.onrender.com/api/exam-records";
@@ -402,6 +402,14 @@ let lastFelicaCard = null;
 let felicaBusy = false;
 let felicaPollBusy = false;
 let boothCardPresent = false;
+let boothCardPayload;
+let boothIdentityBlocked = false;
+
+function requireBoothIdentity() {
+  if (!boothIdentityBlocked && !felicaBusy && !felicaPollBusy) return true;
+  toast("受診者を確認できません。カードまたは受診票のバーコードを読み直してください。", true);
+  return false;
+}
 let boothCardIdm = "";
 let boothCardPatientCode = "";
 let boothCardGroupId = "";
@@ -1053,11 +1061,13 @@ async function handleAndroidBarcodeScanned(event) {
   }
   if (view === "mobile") {
     mobilePatientCode.value = code;
-    await loadMobilePatient();
+    if (await loadMobilePatient() && (await getPlannedPatient(code) || await findRecordByPatient(code))) boothIdentityBlocked = false;
     return;
   }
   if (view === "entry") {
     await loadEntryPatientFromBarcode(code);
+    if (String(form.elements.namedItem("個人番号")?.value || "").trim() === code &&
+        (await getPlannedPatient(code) || await findRecordByPatient(code))) boothIdentityBlocked = false;
     toast(`個人番号 ${code} を読み取りました`);
   }
 }
@@ -1229,16 +1239,20 @@ async function readFelicaCard() {
   return card;
 }
 
-async function lookupFelicaBinding(card) {
+async function lookupFelicaBinding(card, { reception = false } = {}) {
   const result = await felicaRequest("/binding/lookup", { idm: card.idm });
   const storedBinding = result.binding || null;
-  if (!activeGroup) return { ...result, storedBinding };
+  if (!activeGroup) return { ...result, binding: null, storedBinding };
   try {
     const payload = await readFelicaPayload(card);
     const decoded = decodeFelicaExamPayload(payload);
     const activeGroupId = String(activeGroup.id);
-    const cardEventMatches = decoded.eventHash === null || decoded.eventHash === eventHashFor(activeGroupId);
-    const cardDateMatches = !decoded.scheduledDate || !activeGroup.scheduledDate || decoded.scheduledDate === activeGroup.scheduledDate;
+    if (decoded.version === 1 || !decoded.scheduledDate || !activeGroup.scheduledDate) {
+      return { ...result, binding: null, storedBinding, decoded,
+        cardLookupError: "健診の予定日を照合できません。予定管理と受付登録を確認してください。" };
+    }
+    const cardEventMatches = decoded.eventHash === eventHashFor(activeGroupId);
+    const cardDateMatches = Boolean(decoded.scheduledDate) && decoded.scheduledDate === activeGroup.scheduledDate;
     if (!cardEventMatches || !cardDateMatches) {
       return {
         ...result,
@@ -1251,7 +1265,6 @@ async function lookupFelicaBinding(card) {
     const bindingMatchesCard = storedBinding
       && String(storedBinding.groupId) === activeGroupId
       && patientHashFor(storedBinding.groupId, storedBinding.patientCode) === decoded.patientHash;
-    if (bindingMatchesCard) return { ...result, storedBinding, decoded };
 
     const patients = (await getAll(SCHEDULE_PATIENTS)).filter((patient) => String(patient.groupId) === activeGroupId);
     const matches = patients.filter((patient) => patientHashFor(activeGroup.id, patient["受診者コード"] || "") === decoded.patientHash);
@@ -1272,7 +1285,7 @@ async function lookupFelicaBinding(card) {
       patientCode: String(matches[0]["受診者コード"] || ""),
       groupId: activeGroupId
     };
-    await felicaRequest("/binding/save", { ...binding, overwrite: true });
+    if (!reception && !bindingMatchesCard) await felicaRequest("/binding/save", { ...binding, overwrite: true });
     return { ...result, binding, storedBinding, decoded, rebuiltFromCard: true };
   } catch (error) {
     return {
@@ -1299,6 +1312,7 @@ async function readFelicaPayload(card) {
 async function readFelicaCardAndOpenPatient() {
   if (felicaBusy) return;
   felicaBusy = true;
+  boothIdentityBlocked = true;
   felicaReadCardButton.disabled = true;
   try {
     const card = await readFelicaCard();
@@ -1326,6 +1340,7 @@ async function readFelicaCardAndOpenPatient() {
     boothCardPatientCode = patientCode;
     boothCardGroupId = String(result.binding.groupId || "");
     await loadEntryForPersonalNumber(patientCode);
+    boothIdentityBlocked = false;
     if (document.body.dataset.view !== "entry") await switchView("entry");
     await updateEntryVerificationUi();
     if (activeEntryGroup === "採血") requestAnimationFrame(() => bloodTubeBarcode?.focus());
@@ -1344,13 +1359,14 @@ async function readFelicaCardAndOpenPatient() {
 async function readFelicaCardAndLoadMobilePatient() {
   if (felicaBusy) return;
   felicaBusy = true;
+  boothIdentityBlocked = true;
   try {
     const card = await readFelicaCard();
     const result = await lookupFelicaBinding(card);
     const binding = result.binding;
     if (!binding) {
       await playFelicaFeedback("warning");
-      toast("未登録のカードです。受付画面で受診者を登録してください。", true);
+      toast(result.cardLookupError || "未登録のカードです。受付画面で受診者を登録してください。", true);
       return;
     }
     if (String(binding.groupId) !== String(activeGroup?.id || "")) {
@@ -1363,7 +1379,8 @@ async function readFelicaCardAndLoadMobilePatient() {
     boothCardPatientCode = String(binding.patientCode || "");
     boothCardGroupId = String(binding.groupId || "");
     if (mobilePatientCode) mobilePatientCode.value = boothCardPatientCode;
-    await loadMobilePatient();
+    if (!await loadMobilePatient()) return;
+    boothIdentityBlocked = false;
     setFelicaStatus(`カード ${card.idm.slice(-4)} 受診者表示中`, "ready");
     await playFelicaFeedback("success");
     toast(`個人番号 ${boothCardPatientCode} を表示しました`);
@@ -1391,17 +1408,19 @@ async function pollFelicaForActiveBooth() {
     await felicaRequest("/health");
     felicaHelperReady = true;
     const card = await felicaRequest("/card/read", {});
-    const isNewPlacement = !boothCardPresent || boothCardIdm !== card.idm;
+    const isNewPlacement = !boothCardPresent || boothCardIdm !== card.idm || boothCardPayload !== card.cardData?.payloadHex;
     boothCardPresent = true;
     boothCardIdm = card.idm;
     if (!isNewPlacement) return;
+    boothCardPayload = card.cardData?.payloadHex;
+    boothIdentityBlocked = true;
     const result = await lookupFelicaBinding(card);
     const binding = result.binding;
     if (!binding) {
       boothCardPatientCode = "";
       boothCardGroupId = "";
       setFelicaStatus(`カード ${card.idm.slice(-4)} 未登録`, "error");
-      toast("受付登録されていないカードです。受付画面で登録してください。", true);
+      toast(result.cardLookupError || "受付登録されていないカードです。受付画面で登録してください。", true);
       await playFelicaFeedback("warning");
       await updateEntryVerificationUi();
       return;
@@ -1427,6 +1446,7 @@ async function pollFelicaForActiveBooth() {
       }
       await loadEntryForPersonalNumber(boothCardPatientCode);
     }
+    boothIdentityBlocked = false;
     setFelicaStatus(`カード ${card.idm.slice(-4)} 受診者表示中`, "ready");
     await playFelicaFeedback("success");
     toast(`個人番号 ${boothCardPatientCode} を表示しました`);
@@ -1568,16 +1588,21 @@ async function armReceptionCard() {
 async function initializeReceptionCard(card) {
   felicaBusy = true;
   try {
-    const bindingResult = await lookupFelicaBinding(card);
-    const previous = bindingResult.binding || bindingResult.storedBinding;
-    if (previous && (String(previous.patientCode) !== receptionPatient.patientCode || String(previous.groupId) !== String(activeGroup.id))) {
-      const confirmed = window.confirm(`このカードは個人番号 ${previous.patientCode} に登録されています。\n内容を消去して現在の受診者へ再登録しますか？`);
+    const patient = receptionPatient;
+    const group = activeGroup;
+    if (!patient || !group?.scheduledDate) throw new Error("予定管理で今回の予定日を設定してください。");
+    const bindingResult = await lookupFelicaBinding(card, { reception: true });
+    const previous = bindingResult.binding;
+    const samePatient = previous?.patientCode === patient.patientCode && previous?.groupId === String(group.id);
+    if (!samePatient) {
+      const confirmed = window.confirm("カードを今回の受診者に登録します。カードに前回の検査結果がある場合は消去されます。続行しますか？");
       if (!confirmed) {
         setReceptionState("warning", "カードの再登録を中止しました", "別のカードを置くか、カードなしで受付してください。" );
         await playFelicaFeedback("warning");
         return;
       }
     }
+    if (patient !== receptionPatient || group !== activeGroup) throw new Error("受診者または予定グループが変わりました。");
     setReceptionState("writing", "カードを初期化しています", "カードを動かさないでください。" );
     const payload = encodeFelicaExamPayload({
       groupId: String(activeGroup.id),
@@ -1591,15 +1616,18 @@ async function initializeReceptionCard(card) {
       allowWrite: true,
       confirmation: "WRITE_AND_VERIFY"
     };
-    await felicaRequest("/card/write", writeRequest);
-    await felicaRequest("/card/write", writeRequest);
+    if (!samePatient) {
+      await felicaRequest("/card/write", writeRequest);
+      await felicaRequest("/card/write", writeRequest);
+    }
     const verifiedCard = await readFelicaCard();
     if (String(verifiedCard.idm || "").toUpperCase() !== String(card.idm || "").toUpperCase()) {
       throw new Error("書込み確認中に別のカードへ置き換わりました。");
     }
     const verified = decodeFelicaExamPayload(await readFelicaPayload(verifiedCard));
     const expectedPatientHash = patientHashFor(String(activeGroup.id), receptionPatient.patientCode);
-    if (verified.patientHash !== expectedPatientHash) {
+    if (patient !== receptionPatient || group !== activeGroup || verified.patientHash !== expectedPatientHash ||
+        verified.eventHash !== eventHashFor(group.id) || verified.scheduledDate !== group.scheduledDate) {
       throw new Error("書込み後のカードに別の受診者情報が記録されています。カードを使用停止にしてください。");
     }
     await felicaRequest("/binding/save", {
@@ -1757,6 +1785,8 @@ async function recoverFromFelicaCard() {
       return;
     }
     const decoded = decodeFelicaExamPayload(slot.payload);
+    if (decoded.version >= 2 && (decoded.eventHash !== eventHashFor(activeGroup.id) ||
+        decoded.scheduledDate !== (activeGroup.scheduledDate || ""))) throw new Error("カードと予定グループの健診情報が一致しません。");
     if (!decoded.groupValues.length) throw new Error("受付情報だけのカードで、復元できる検査値がありません。");
     const patients = (await getAll(SCHEDULE_PATIENTS)).filter((patient) => patient.groupId === activeGroup.id);
     const matches = patients.filter((patient) => patientHashFor(activeGroup.id, patient["受診者コード"] || "") === decoded.patientHash);
@@ -1881,7 +1911,7 @@ async function writeConfirmedExamSnapshotToFelica(groupKey) {
       throw new Error("このカードは表示中の受診者に登録されていません");
     }
     const groupValues = await getGroupValuesForRecord(record);
-    const payload = encodeFelicaExamPayload({
+    const payload = mergeFelicaExamGroup(await readFelicaPayload(card), groupKey, {
       groupId,
       patientCode,
       scheduledDate: activeGroup?.scheduledDate || "",
@@ -2153,6 +2183,7 @@ async function loadMobilePatient() {
   hydrateMobilePatientLine();
   hydrateMobileExamFields();
   await selectMobileExamGroup(activeMobileGroup);
+  return true;
 }
 
 function changeMobilePatient() {
@@ -2336,6 +2367,7 @@ async function updateMobileExamStatus() {
 }
 
 async function confirmMobileExam() {
+  if (!requireBoothIdentity()) return;
   const code = String(form.elements.namedItem("個人番号")?.value || "").trim();
   const definition = MOBILE_EXAM_GROUPS[activeMobileGroup];
   if (!code || !definition) {
@@ -2563,6 +2595,7 @@ function activeGroupHasValue(data) {
 }
 
 async function registerActiveEntryGroup(options = {}) {
+  if (!requireBoothIdentity()) return false;
   if (!isVerifiableEntryGroup(activeEntryGroup)) return false;
   normalizeFastingHours();
   const data = formToRecord();
@@ -2593,6 +2626,7 @@ async function registerActiveEntryGroup(options = {}) {
 }
 
 async function confirmActiveEntryGroup() {
+  if (!requireBoothIdentity()) return;
   if (!isVerifiableEntryGroup(activeEntryGroup) || entryGroupDirty) return;
   const currentData = formToRecord();
   if (showExamValueError(validateExamValues(currentData, activeEntryGroup))) return;
@@ -2660,6 +2694,7 @@ function queueBloodTubeBarcode(code) {
 }
 
 async function processBloodTubeBarcode(scannedCode) {
+  if (!requireBoothIdentity()) return;
   let openCode = String(form.elements.namedItem("個人番号")?.value || "").trim();
   if (!openCode) {
     await loadEntryForPersonalNumber(scannedCode);
