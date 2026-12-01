@@ -575,7 +575,11 @@ async function init() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") syncAndRefresh().catch(() => {});
   });
-  window.setInterval(() => syncAndRefresh().catch(() => {}), 30000);
+  window.setInterval(() => {
+    if (document.body.dataset.view === "records" && !document.hidden) {
+      syncAndRefresh().catch(() => {});
+    }
+  }, 120000);
   window.setInterval(() => pollFelicaForActiveBooth().catch(() => {}), 1200);
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
@@ -4839,10 +4843,18 @@ async function pullCloud(options = {}) {
   if (pullInProgress) return;
   pullInProgress = true;
   try {
-    const response = await fetch(settings.url, { headers: cloudHeaders(settings) });
+    const endpoint = new URL(settings.url, location.href);
+    endpoint.pathname = endpoint.pathname.replace(/\/$/, "") + "/delta";
+    const cursorKey = `syncCursor::${endpoint.origin}${endpoint.pathname}::${schedulesOnly ? "schedules" : "all"}`;
+    const cursor = (await getOne(SETTINGS, cursorKey))?.value || "0";
+    endpoint.searchParams.set("cursor", cursor);
+    if (schedulesOnly) endpoint.searchParams.set("schedulesOnly", "1");
+    const response = await fetch(endpoint, { headers: cloudHeaders(settings), cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const records = await response.json();
-    if (!Array.isArray(records)) throw new Error("クラウド応答は配列にしてください");
+    const { records, cursor: nextCursor } = await response.json();
+    if (!Array.isArray(records) || typeof nextCursor !== "string" || !/^\d{1,18}$/.test(nextCursor)) {
+      throw new Error("クラウドの差分応答を確認できませんでした");
+    }
     let imported = 0;
     let importedSchedules = 0;
     const now = new Date().toISOString();
@@ -4889,11 +4901,16 @@ async function pullCloud(options = {}) {
       imported += 1;
       if (isSchedule) importedSchedules += 1;
     }
-    if (importedSchedules) await selectLatestScheduleGroupIfNeeded();
-    await loadActiveGroup();
-    await refreshScheduleRows();
-    await refreshRows();
-    await refreshReceptionRows();
+    await put(SETTINGS, { key: cursorKey, value: nextCursor });
+    if (importedSchedules) {
+      await selectLatestScheduleGroupIfNeeded();
+      await loadActiveGroup();
+      await refreshScheduleRows();
+    }
+    if (imported) {
+      await refreshRows();
+      await refreshReceptionRows();
+    }
     if (!silent) toast(`${imported}件を読み込みました`);
     return true;
   } catch (error) {

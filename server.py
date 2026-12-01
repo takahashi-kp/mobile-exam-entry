@@ -562,6 +562,71 @@ def get_exam_records():
     return json_response([row["payload"] for row in rows])
 
 
+delta_schema_lock = threading.Lock()
+delta_schema_ready = False
+
+
+def ensure_delta_schema():
+    global delta_schema_ready
+    with delta_schema_lock:
+        if delta_schema_ready:
+            return
+        with connect() as conn:
+            conn.execute("select pg_advisory_xact_lock(684423019)")
+            conn.execute("alter table sync_records_v2 add column if not exists sync_revision bigint not null default 0")
+            conn.execute("""
+                create or replace function stamp_exam_sync_revision() returns trigger language plpgsql as $$
+                begin
+                    new.sync_revision := pg_current_xact_id()::text::bigint;
+                    return new;
+                end;
+                $$
+            """)
+            conn.execute("""
+                do $$ begin
+                    if not exists (select 1 from pg_trigger where tgname = 'exam_sync_revision'
+                                   and tgrelid = 'sync_records_v2'::regclass) then
+                        create trigger exam_sync_revision before insert or update on sync_records_v2
+                        for each row execute function stamp_exam_sync_revision();
+                    end if;
+                end $$
+            """)
+            conn.execute("create index if not exists exam_sync_revision_idx on sync_records_v2(sync_revision)")
+        delta_schema_ready = True
+
+
+@app.route("/api/exam-records/delta", methods=["GET", "OPTIONS"])
+def get_exam_delta():
+    if request.method == "OPTIONS":
+        return json_response({}, 204)
+    if not check_auth():
+        return json_response({"error": "Unauthorized"}, 401)
+    raw_cursor = request.args.get("cursor", "0")
+    if not re.fullmatch(r"[0-9]{1,18}", raw_cursor):
+        return json_response({"error": "Invalid cursor"}, 400)
+    db_error = ensure_schema()
+    if db_error:
+        return db_error
+    ensure_delta_schema()
+    with connect() as conn:
+        # The oldest open transaction bounds the batch so late commits are never skipped.
+        result = conn.execute("""
+            with boundary as (
+                select pg_snapshot_xmin(pg_current_snapshot())::text::bigint as watermark
+            )
+            select watermark, coalesce(jsonb_agg(payload order by sync_revision, entity_type, id)
+                filter (where payload is not null), '[]'::jsonb) as records
+            from boundary left join sync_records_v2
+                on sync_revision >= case when %s <= watermark then %s else 0 end
+                and sync_revision < watermark
+                and (not %s or entity_type in ('schedule_group', 'schedule_patient'))
+            group by watermark
+        """, (int(raw_cursor), int(raw_cursor), request.args.get("schedulesOnly") == "1")).fetchone()
+    response = json_response({"cursor": str(result["watermark"]), "records": result["records"]})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route("/api/exam-records", methods=["POST"])
 def post_exam_record():
     if not check_auth():
@@ -742,7 +807,7 @@ def healthz():
     response = json_response({
         "ok": True,
         "commit": os.environ.get("RENDER_GIT_COMMIT", ""),
-        "webVersion": "20261201-01",
+        "webVersion": "20261201-02",
         "databaseConfigured": bool(DATABASE_URL),
         "visionConfigured": bool(VISION_API_KEY),
         "syncSchema": 2,
