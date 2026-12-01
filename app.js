@@ -404,6 +404,51 @@ let felicaPollBusy = false;
 let boothCardPresent = false;
 let boothCardPayload;
 let boothIdentityBlocked = false;
+let diagnosisCardSnapshot = null;
+
+function renderDiagnosisCardResults() {
+  const container = document.querySelector("#diagnosisCardResults");
+  if (!container) return;
+  const snapshot = diagnosisCardSnapshot;
+  const code = String(form.elements.namedItem("個人番号")?.value || "").trim();
+  const valid = !boothIdentityBlocked && snapshot?.binding.patientCode === code &&
+    snapshot.binding.groupId === activeGroup?.id && snapshot.decoded.scheduledDate === activeGroup?.scheduledDate;
+  const groups = valid ? snapshot.decoded.groupValues.filter(({ groupKey }) => groupKey !== "診察") : [];
+  container.innerHTML = groups.length ? groups.map(({ groupKey, values }) => {
+    const fields = Object.entries(values).filter(([, value]) => typeof value === "string" && value.trim());
+    const label = PROGRESS_GROUPS.find(({ target }) => target === groupKey)?.label || groupKey;
+    return fields.length ? `<section><h4>${escapeHtml(label)}</h4><dl>${fields.map(([key, value]) =>
+      `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl></section>` : "";
+  }).join("") || "カードに表示できる検査結果はありません。" :
+    valid ? "カードに検査結果の記録がありません。" : "照合済みのカード結果はありません。";
+}
+
+function acceptFelicaSnapshot(result) {
+  diagnosisCardSnapshot = result;
+  renderDiagnosisCardResults();
+  if (navigator.onLine) relayFelicaSnapshot(result).catch(() => {
+    toast("カード結果をクラウドへ中継できませんでした。カードを読み直してください。", true);
+  });
+}
+
+async function relayFelicaSnapshot({ binding, decoded }) {
+  const groups = Object.fromEntries(decoded.groupValues.map(({ groupKey, values }) => [
+    groupKey, Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value === "string" && value.trim()))
+  ]).filter(([, values]) => Object.keys(values).length));
+  if (!Object.keys(groups).length) return;
+  const settings = await getCloudSettings();
+  if (!settings.url || !settings.key) return;
+  const endpoint = new URL(settings.url, location.href);
+  endpoint.pathname = endpoint.pathname.replace(/\/$/, "") + "/felica-relay";
+  const response = await fetch(endpoint, {
+    method: "POST", headers: cloudHeaders(settings),
+    body: JSON.stringify({ groupId: binding.groupId, patientCode: binding.patientCode, scheduledDate: decoded.scheduledDate, groups })
+  });
+  if (!response.ok) throw new Error("FeliCa relay failed");
+  const statuses = Object.values((await response.json()).groups || {});
+  if (statuses.includes("conflict")) toast("カードとクラウドの検査結果に差があります。既存結果は上書きしていません。", true);
+  if (statuses.includes("added")) await pullCloud({ silent: true });
+}
 
 let refreshTouch = null;
 let refreshRunning = false;
@@ -1371,6 +1416,8 @@ async function readFelicaCardAndOpenPatient() {
   if (felicaBusy) return;
   felicaBusy = true;
   boothIdentityBlocked = true;
+  diagnosisCardSnapshot = null;
+  renderDiagnosisCardResults();
   felicaReadCardButton.disabled = true;
   try {
     const card = await readFelicaCard();
@@ -1399,6 +1446,7 @@ async function readFelicaCardAndOpenPatient() {
     boothCardGroupId = String(result.binding.groupId || "");
     await loadEntryForPersonalNumber(patientCode);
     boothIdentityBlocked = false;
+    acceptFelicaSnapshot(result);
     if (document.body.dataset.view !== "entry") await switchView("entry");
     await updateEntryVerificationUi();
     if (activeEntryGroup === "採血") requestAnimationFrame(() => bloodTubeBarcode?.focus());
@@ -1418,6 +1466,8 @@ async function readFelicaCardAndLoadMobilePatient() {
   if (felicaBusy) return;
   felicaBusy = true;
   boothIdentityBlocked = true;
+  diagnosisCardSnapshot = null;
+  renderDiagnosisCardResults();
   try {
     const card = await readFelicaCard();
     const result = await lookupFelicaBinding(card);
@@ -1439,6 +1489,7 @@ async function readFelicaCardAndLoadMobilePatient() {
     if (mobilePatientCode) mobilePatientCode.value = boothCardPatientCode;
     if (!await loadMobilePatient()) return;
     boothIdentityBlocked = false;
+    acceptFelicaSnapshot(result);
     setFelicaStatus(`カード ${card.idm.slice(-4)} 受診者表示中`, "ready");
     await playFelicaFeedback("success");
     toast(`個人番号 ${boothCardPatientCode} を表示しました`);
@@ -1476,6 +1527,8 @@ async function pollFelicaForActiveBooth() {
     if (!isNewPlacement) return;
     boothCardPayload = card.cardData?.payloadHex;
     boothIdentityBlocked = true;
+    diagnosisCardSnapshot = null;
+    renderDiagnosisCardResults();
     const result = await lookupFelicaBinding(card);
     const binding = result.binding;
     if (!binding) {
@@ -1509,6 +1562,7 @@ async function pollFelicaForActiveBooth() {
       await loadEntryForPersonalNumber(boothCardPatientCode);
     }
     boothIdentityBlocked = false;
+    acceptFelicaSnapshot(result);
     setFelicaStatus(`カード ${card.idm.slice(-4)} 受診者表示中`, "ready");
     await playFelicaFeedback("success");
     toast(`個人番号 ${boothCardPatientCode} を表示しました`);
@@ -2892,6 +2946,7 @@ function focusPersonalNumberForNextPatient() {
 }
 
 async function renderDiagnosisReference() {
+  renderDiagnosisCardResults();
   const container = document.querySelector("#diagnosisReferenceContent");
   if (!container) return;
   const data = formToRecord();
@@ -4498,6 +4553,7 @@ async function updatePatientSummary() {
   updatePatientAgeDisplay();
   updateIdentityEditButton();
   hydrateEntryCompactPatientLine();
+  renderDiagnosisCardResults();
 }
 
 function setPatientIdentityEditable(editable) {
@@ -4803,6 +4859,8 @@ async function pullCloud(options = {}) {
         updatedAt: record.updatedAt || now
       };
       const localValue = await getOne(storeName, remoteValue.id);
+      if (storeName === EXAM_GROUP_VALUES && remoteValue.source === "felica_relay" &&
+          localValue && localValue.source !== "felica_relay") continue;
       if (localValue?.syncState === "pending" || localValue?.syncState === "error") {
         const mergedValue = mergeWithoutErasing(remoteValue, localValue);
         if (storeName === SCHEDULE_GROUPS) {

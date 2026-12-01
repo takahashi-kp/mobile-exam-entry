@@ -587,6 +587,8 @@ def post_exam_record():
             (entity_type, record_id),
         ).fetchone()
         merged_record = merge_payload(existing["payload"] if existing else {}, record)
+        if entity_type == "exam_group_value" and record.get("source") != "felica_relay":
+            merged_record.pop("source", None)
         conn.execute(
             "insert into sync_record_history (id, entity_type, payload) values (%s, %s, %s)",
             (record_id, entity_type, Jsonb(record)),
@@ -602,6 +604,95 @@ def post_exam_record():
             (record_id, entity_type, Jsonb(merged_record)),
         )
     return json_response({"ok": True})
+
+
+@app.route("/api/exam-records/felica-relay", methods=["POST", "OPTIONS"])
+def relay_felica_results():
+    if request.method == "OPTIONS":
+        return json_response({}, 204)
+    if not API_KEY or not check_auth():
+        return json_response({"error": "Unauthorized"}, 401)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return json_response({"error": "Invalid relay"}, 400)
+    group_id, code, date = (body.get(key) for key in ("groupId", "patientCode", "scheduledDate"))
+    groups = body.get("groups")
+    allowed = {
+        "便区分": {"便区分"},
+        "視力": {"視力右裸眼", "視力右矯正", "視力左裸眼", "視力左矯正"},
+        "X線": {"胸部X線フィルム番号", "胃部X線フィルム番号", "塵肺", "アスベスト"},
+        "食後": {"空腹時間（時）", "空腹時間（分）"},
+        "尿": {"尿蛋白定性", "尿糖定性", "尿潜血", "尿ウロビリノーゲン定性", "ケトン体（アセトン体）", "尿PH"},
+        "血圧": {"1回目最高血圧", "1回目最低血圧", "2回目最高血圧", "2回目最低血圧"},
+        "脈": {"脈拍"},
+        "身体": {"身長", "体重", "腹囲"},
+        "聴力": {"聴力(右)1000Hz", "聴力(左)1000Hz", "聴力(右)4000Hz", "聴力(左)4000Hz"},
+        "採血": {"採血確認"},
+        "診察": {"巡回診察", "結膜貧血", "甲状腺腫大", "心雑音", "脈の異常", "呼吸音異常", "その他"},
+    }
+    if (not all(isinstance(value, str) and 0 < len(value) <= 128 for value in (group_id, code, date))
+            or not isinstance(groups, dict) or not groups or not groups.keys() <= allowed.keys()
+            or any(not isinstance(values, dict) or not values or not values.keys() <= allowed[key]
+                   or any(not isinstance(value, str) or not 0 < len(value) <= 32 for value in values.values())
+                   for key, values in groups.items())):
+        return json_response({"error": "Invalid relay"}, 400)
+    db_error = ensure_schema()
+    if db_error:
+        return db_error
+    patient_key = f"{group_id}::{code}"
+    header_id = f"record::{patient_key}"
+    statuses = {}
+    with connect() as conn:
+        schedule = conn.execute(
+            "select payload from sync_records_v2 where entity_type = 'schedule_group' and id = %s for share", (group_id,)
+        ).fetchone()
+        patient = conn.execute(
+            "select payload from sync_records_v2 where entity_type = 'schedule_patient' and id = %s for share", (patient_key,)
+        ).fetchone()
+        if not schedule or not patient or schedule["payload"].get("scheduledDate") != date or schedule["payload"].get("archivedAt"):
+            return json_response({"error": "Schedule or patient does not match"}, 409)
+        conn.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"record_header::{header_id}",))
+        header = conn.execute(
+            "select payload from sync_records_v2 where entity_type = 'record_header' and id = %s", (header_id,)
+        ).fetchone()
+        legacy = (header["payload"].get("data") or {}) if header else {}
+        for key, values in sorted(groups.items()):
+            record_id = f"exam::{patient_key}::{key}"
+            conn.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"exam_group_value::{record_id}",))
+            existing = conn.execute(
+                "select payload from sync_records_v2 where entity_type = 'exam_group_value' and id = %s", (record_id,)
+            ).fetchone()
+            record = dict(id=record_id, entityType="exam_group_value", patientKey=patient_key,
+                          scheduleGroupId=group_id, patientCode=code, groupKey=key, recordId=header_id,
+                          values=values, verificationStatus="confirmed", source="felica_relay")
+            stored = (existing["payload"].get("values") or {}) if existing else legacy
+            if existing or any(has_value(legacy.get(field)) for field in values):
+                if all(stored.get(field) == value for field, value in values.items()):
+                    statuses[key] = "same"
+                    continue
+                statuses[key] = "conflict"
+                record["relayConflict"] = True
+            else:
+                statuses[key] = "added"
+                conn.execute(
+                    "insert into sync_records_v2 (id, entity_type, payload) values (%s, 'exam_group_value', %s)",
+                    (record_id, Jsonb(record)),
+                )
+            conn.execute(
+                """insert into sync_record_history (id, entity_type, payload)
+                   select %s, 'exam_group_value', %s where not exists (
+                     select 1 from sync_record_history where id = %s and entity_type = 'exam_group_value' and payload = %s)""",
+                (record_id, Jsonb(record), record_id, Jsonb(record)),
+            )
+        if not header and "added" in statuses.values():
+            identity = {field: patient["payload"].get(field) or "" for field in ("氏名", "カナ氏名", "性別名称", "生年月日")}
+            identity["個人番号"] = code
+            conn.execute(
+                "insert into sync_records_v2 (id, entity_type, payload) values (%s, 'record_header', %s)",
+                (header_id, Jsonb(dict(id=header_id, entityType="record_header", scheduleGroupId=group_id,
+                                      patientCode=code, patientKey=patient_key, data=identity))),
+            )
+    return json_response({"groups": statuses})
 
 
 def has_value(value):
@@ -651,7 +742,7 @@ def healthz():
     response = json_response({
         "ok": True,
         "commit": os.environ.get("RENDER_GIT_COMMIT", ""),
-        "webVersion": "20261130-12",
+        "webVersion": "20261201-01",
         "databaseConfigured": bool(DATABASE_URL),
         "visionConfigured": bool(VISION_API_KEY),
         "syncSchema": 2,
